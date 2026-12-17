@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler
 
-from fakes import load_runtime, make_session, say, send_json, send_sse, stream_events
+from fakes import load_runtime, make_session, say, script_command, send_json, send_sse, stream_events
 from freehand.runtime import calltrace
 from test_runtime import serve
 
@@ -18,8 +18,14 @@ def reply(k, output):
 
 def test_requests_are_rebuilt_exactly_failures_kept_and_edits_name_what_they_cut(tmp_path):
     sent: list[bytes] = []
-    edit = ("python3 -c \"import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['items']=d['items'][:1]; "
-            "json.dump(d, open(p, 'w'))\" ")
+    edit = script_command(tmp_path, "\n".join([
+        "import json, os",
+        "from pathlib import Path",
+        "p = Path(os.environ['FREEHAND_SESSION']) / 'transcript.json'",
+        "d = json.loads(p.read_text(encoding='utf-8'))",
+        "d['items'] = d['items'][:1]",
+        "p.write_text(json.dumps(d), encoding='utf-8')",
+    ]))
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -31,7 +37,7 @@ def test_requests_are_rebuilt_exactly_failures_kept_and_edits_name_what_they_cut
             if k == 1:
                 return send_json(self, 503, {"error": {"message": "overloaded, try again"}})
             if k in (2, 3):                                    # look around, then cut the transcript to its first item
-                cmd = "echo hello" if k == 2 else edit + str(h / "transcript.json")
+                cmd = "echo hello" if k == 2 else edit
                 out = [{"type": "function_call", "id": f"fc{k}", "call_id": f"c{k}", "name": "bash",
                         "arguments": json.dumps({"command": cmd})}]
             else:

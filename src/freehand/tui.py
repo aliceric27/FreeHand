@@ -910,6 +910,9 @@ class InputArea:
         """Esc Esc or Ctrl-C on what is typed: cleared, not lost; ↑ brings it back, as it does a sent message."""
         self.buffer.history.append_string(self.buffer.text)
         self.buffer.reset()
+        # reset() drops the working history. Start reloading before the next repaint,
+        # otherwise an immediate Up on the Windows input pipe can see no entries.
+        self.buffer.load_history_if_not_yet_loaded()
         self.flash("Cleared · ↑ brings it back", 2.0)
 
     def give_back(self, text: str) -> None:

@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from fakes import FakeResponses, call, process_alive, running_command, say
+from fakes import FakeResponses, call, process_alive, running_command, say, script_command
 from freehand import session
 from freehand.runtime import shell
 
@@ -26,8 +26,10 @@ def write_file_command(name: str, text: str) -> str:
 def cwd_command(name: str) -> str:
     """A command that writes the working directory to a file."""
     if shell.is_bash():
-        return f"pwd > {name}"
-    return f"(Get-Location).Path > {name}"
+        # Git Bash's plain pwd uses /c/... rather than the native drive letter.
+        pwd = "pwd -W" if os.name == "nt" else "pwd"
+        return f"{pwd} > {name}"
+    return f"[IO.File]::WriteAllText((Join-Path $PWD '{name}'), (Get-Location).Path)"
 
 
 class Peer:
@@ -108,6 +110,14 @@ class Peer:
 
 
 @pytest.fixture
+def workdir(tmp_path):
+    # Keep the session files and Git snapshot store outside the tree being snapshotted each turn.
+    work = tmp_path / "work"
+    work.mkdir()
+    return work
+
+
+@pytest.fixture
 def peers():
     made = []
 
@@ -147,7 +157,7 @@ def test_initialize_validation_and_stdout(peers, tmp_path):
     assert not json.loads((session.sessions_dir() / sid / "config.json").read_text(encoding="utf-8"))["project_instructions"]
 
 
-def test_prompt_bash_stream_and_reload(peers, tmp_path):
+def test_prompt_bash_stream_and_reload(peers, workdir):
     command = write_file_command("result.txt", "acp-demo")
     command += "; printf running" if shell.is_bash() else "; Write-Output running"
     srv = FakeResponses([[call("bash", 1, command=command)],
@@ -156,9 +166,9 @@ def test_prompt_bash_stream_and_reload(peers, tmp_path):
     try:
         peer = peers()
         peer.initialize()
-        sid = peer.new(tmp_path)
+        sid = peer.new(workdir)
         assert peer.response(peer.prompt(sid, "write a file"))["result"] == {"stopReason": "end_turn"}
-        assert (tmp_path / "result.txt").read_text(encoding="utf-8") == "acp-demo"
+        assert (workdir / "result.txt").read_text(encoding="utf-8") == "acp-demo"
         assert "Done ✓" in "".join(u["content"]["text"] for u in updates(peer, "agent_message_chunk"))
         starts = updates(peer, "tool_call")
         ends = updates(peer, "tool_call_update")
@@ -167,7 +177,7 @@ def test_prompt_bash_stream_and_reload(peers, tmp_path):
         peer.close()
         resumed = peers()
         resumed.initialize()
-        resumed.request("session/load", {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []})
+        resumed.request("session/load", {"sessionId": sid, "cwd": str(workdir), "mcpServers": []})
         assert updates(resumed, "user_message_chunk") and updates(resumed, "tool_call")
         assert len(srv.requests) == 2
         assert resumed.response(resumed.prompt(sid, "continue"))["result"]["stopReason"] == "end_turn"
@@ -176,27 +186,36 @@ def test_prompt_bash_stream_and_reload(peers, tmp_path):
         srv.close()
 
 
-def test_cancel_running_command_and_continue(peers, tmp_path):
-    command = running_command("command.pid", "started", 20, "should-not-exist")
+def test_cancel_running_command_and_continue(peers, workdir):
+    if os.name == "nt" and shell.is_bash():
+        # Git Bash's $$ is an MSYS PID, not a process id Windows can query.
+        command = script_command(workdir, "import os, time\n"
+                                 "from pathlib import Path\n"
+                                 "Path('command.pid').write_text(str(os.getpid()))\n"
+                                 "print('started', end='', flush=True)\n"
+                                 "time.sleep(20)\n"
+                                 "Path('should-not-exist').touch()\n", "wait.py")
+    else:
+        command = running_command("command.pid", "started", 20, "should-not-exist")
     srv = FakeResponses([[call("bash", 1, command=command)], [say("Again")]])
     configure(srv)
     try:
         peer = peers()
         peer.initialize()
-        sid = peer.new(tmp_path)
+        sid = peer.new(workdir)
         rid = peer.prompt(sid, "wait")
         peer.until(lambda m: m.get("params", {}).get("update", {}).get("sessionUpdate") == "tool_call")
         peer.until(lambda m: any(c.get("content", {}).get("text") == "started"
                                  for c in m.get("params", {}).get("update", {}).get("content", [])
                                  if isinstance(c, dict)))
-        pid = int((tmp_path / "command.pid").read_text(encoding="utf-8"))
+        pid = int((workdir / "command.pid").read_text(encoding="utf-8"))
         assert process_alive(pid)
         busy = peer.response(peer.prompt(sid, "must not steer"))
         assert "error" in busy
         peer.send("session/cancel", {"sessionId": sid}, notification=True)
         assert peer.response(rid)["result"] == {"stopReason": "cancelled"}
         assert not process_alive(pid)
-        assert not (tmp_path / "should-not-exist").exists()
+        assert not (workdir / "should-not-exist").exists()
         assert peer.response(peer.prompt(sid, "continue"))["result"]["stopReason"] == "end_turn"
     finally:
         srv.close()
@@ -260,7 +279,7 @@ def test_image_and_embedded_context_survive_reload(peers, tmp_path):
         srv.close()
 
 
-def test_load_refreshes_only_session_mcp_names(peers, tmp_path):
+def test_load_refreshes_only_session_mcp_names(peers, workdir):
     srv = FakeResponses([[say("First")], [say("Second")], [say("Third")]])
     configure(srv)
     before = session.settings_path().read_bytes()
@@ -268,14 +287,14 @@ def test_load_refreshes_only_session_mcp_names(peers, tmp_path):
     try:
         peer = peers()
         peer.initialize()
-        sid = peer.new(tmp_path, [spec])
+        sid = peer.new(workdir, [spec])
         peer.response(peer.prompt(sid, "one"))
-        peer.request("session/load", {"sessionId": sid, "cwd": str(tmp_path),
+        peer.request("session/load", {"sessionId": sid, "cwd": str(workdir),
                                       "mcpServers": [{**spec, "name": "new"}]})
         peer.response(peer.prompt(sid, "two"))
         latest = [i for i in srv.requests[1]["input"] if i.get("role") == "user"][-1]["content"][0]["text"]
         assert "\n- new\n" in latest and "\n- old\n" not in latest and latest.endswith("two")
-        peer.request("session/load", {"sessionId": sid, "cwd": str(tmp_path), "mcpServers": []})
+        peer.request("session/load", {"sessionId": sid, "cwd": str(workdir), "mcpServers": []})
         peer.response(peer.prompt(sid, "three"))
         latest = [i for i in srv.requests[2]["input"] if i.get("role") == "user"][-1]["content"][0]["text"]
         assert "No MCP servers." in latest and latest.endswith("three")
@@ -320,7 +339,7 @@ def test_prompt_rejects_bad_content_and_load_rejects_traversal(peers, tmp_path):
     assert peer.response(peer.prompt(sid, "no credentials"))["error"]["code"] == -32000
 
 
-def test_cancel_model_wait_and_stream_then_continue(peers, tmp_path, monkeypatch):
+def test_cancel_model_wait_and_stream_then_continue(peers, workdir, monkeypatch):
     import fakes
     original = fakes.stream_events
     entered, release = threading.Event(), threading.Event()
@@ -341,7 +360,7 @@ def test_cancel_model_wait_and_stream_then_continue(peers, tmp_path, monkeypatch
     try:
         peer = peers()
         peer.initialize()
-        sid = peer.new(tmp_path)
+        sid = peer.new(workdir)
         rid = peer.prompt(sid, "stream")
         assert entered.wait(10)
         peer.until(lambda m: m.get("params", {}).get("update", {}).get("content", {}).get("text") == "partial")
@@ -426,7 +445,7 @@ def test_bad_json_notifications_and_large_frame(peers):
     peer.close()
 
 
-def test_cancel_while_waiting_for_model_response(peers, tmp_path):
+def test_cancel_while_waiting_for_model_response(peers, workdir):
     entered, release = threading.Event(), threading.Event()
 
     def wait(_):
@@ -439,7 +458,7 @@ def test_cancel_while_waiting_for_model_response(peers, tmp_path):
     try:
         peer = peers()
         peer.initialize()
-        sid = peer.new(tmp_path)
+        sid = peer.new(workdir)
         rid = peer.prompt(sid, "wait for model")
         assert entered.wait(10)
         peer.send("session/cancel", {"sessionId": sid}, notification=True)

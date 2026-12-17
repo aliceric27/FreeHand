@@ -528,8 +528,10 @@ def _close_handle(sock: Any) -> None:
         handle = sock.detach()
     except OSError:
         return
+    if handle == -1:  # close() already released it when no makefile() was holding it open
+        return
     try:
-        socket.socket(fileno=handle).close()
+        socket.close(handle)
     except OSError:
         pass
 

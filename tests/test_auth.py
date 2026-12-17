@@ -10,7 +10,7 @@ import urllib.request
 import pytest
 
 from fakes import FakeAuth, assert_private_to_owner, signed_in_store
-from freehand.runtime import auth
+from freehand.runtime import auth, privacy
 
 
 @pytest.fixture()
@@ -60,6 +60,7 @@ def test_first_sign_in_registers_and_stores_credentials_privately(fake_auth, iso
     assert challenge == seen["code_challenge"]
 
     assert_private_to_owner(store.path)
+    assert_private_to_owner(store.root / "host_id")
     saved = json.loads(store.path.read_text(encoding="utf-8"))
     assert saved["active"] == "user-1" and saved["accounts"]["user-1"]["refresh_token"] == "refresh-1"
 
@@ -178,3 +179,28 @@ def test_the_home_is_private_to_its_owner_even_if_an_older_version_left_it_open(
     monkeypatch.setenv("FREEHAND_HOME", str(old))
     auth.home()
     assert_private_to_owner(old, directory=True)
+
+
+def test_home_retries_after_a_failed_permission_change(isolated_home, monkeypatch):
+    tighten = privacy.tighten_dir
+    attempts = []
+
+    def fail_once(path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            raise PermissionError("could not protect directory")
+        return tighten(path)
+
+    monkeypatch.setattr(privacy, "tighten_dir", fail_once)
+    auth.home()
+    auth.home()
+    assert attempts == [isolated_home, isolated_home]
+    assert_private_to_owner(isolated_home, directory=True)
+
+
+def test_private_child_has_its_own_permissions_even_under_a_private_home():
+    child = auth.home() / "state"
+    child.touch()
+    privacy.tighten_file(child)
+    assert_private_to_owner(child)
+    assert not privacy.tighten_file(child)

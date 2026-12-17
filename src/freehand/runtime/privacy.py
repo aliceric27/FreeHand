@@ -97,6 +97,7 @@ if IS_WINDOWS:
     _PROTECTED_DACL = 0x80000000
     _TOKEN_QUERY = 0x0008
     _TOKEN_USER = 1
+    _TOKEN_OWNER = 4
     _READ_CONTROL = 0x00020000
     _SYNCHRONIZE = 0x00100000
     _READ_ATTRIBUTES = 0x00000020
@@ -173,6 +174,8 @@ if IS_WINDOWS:
                                                     None, None, dacl, None)
             if code:
                 raise ctypes.WinError(code)
+            if not _sealed(path):
+                raise PermissionError(f"Windows did not protect the access control list on {path}")
         finally:
             _kernel32.LocalFree(descriptor)
 
@@ -299,4 +302,21 @@ if IS_WINDOWS:
             owner, _, _ = _descriptor(path)
         except OSError:
             return False
-        return bool(owner) and owner == _current_user()
+        if owner and owner == _current_user():
+            return True
+        # Elevated runners can create files owned by BUILTIN\Administrators, not TokenUser.
+        # Only accept this group if it is the process token's actual default owner.
+        if owner != "BA":
+            return False
+        token = wintypes.HANDLE()
+        if not _advapi32.OpenProcessToken(_kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+            return False
+        try:
+            buffer = ctypes.create_string_buffer(1024)
+            size = ctypes.c_ulong()
+            if not _advapi32.GetTokenInformation(token, _TOKEN_OWNER, buffer, len(buffer), ctypes.byref(size)):
+                return False
+            sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]
+            return _sid(sid) == "S-1-5-32-544"
+        finally:
+            _kernel32.CloseHandle(token)

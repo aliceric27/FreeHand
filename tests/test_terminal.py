@@ -642,7 +642,9 @@ def test_mcp_lists_the_servers_and_the_tools_of_the_one_picked(tmp_path, monkeyp
     drv.back()
     drv.send("/mcp\r")
     said(drv, "No MCP servers. Add one from a shell: `freehand mcp add NAME")
-    session.save_setting("mcp_servers", {"files": {"command": sys.executable, "args": [str(script)]},
+    # Keep the temporary directory's length from wrapping the tool count onto another line.
+    session.save_setting("mcp_servers", {"files": {"command": sys.executable, "args": [script.name],
+                                                   "cwd": str(tmp_path)},
                                          "gone": {"command": str(tmp_path / "no-such-server")}})
     drv.send("/mcp\r")
     drv.asked("MCP servers")

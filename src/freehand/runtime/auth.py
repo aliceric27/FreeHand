@@ -76,10 +76,10 @@ def home() -> Path:
     path = Path(os.environ.get("FREEHAND_HOME") or (Path.home() / ".freehand"))
     key = str(path)
     if key not in _PRIVATE_HOMES:
-        _PRIVATE_HOMES.add(key)
         with contextlib.suppress(OSError, AttributeError):
             path.mkdir(parents=True, exist_ok=True, mode=0o700)
             _privacy.tighten_dir(path)
+            _PRIVATE_HOMES.add(key)
     return path
 
 

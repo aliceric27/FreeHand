@@ -37,11 +37,12 @@ def existing(raw: str, cwd: Path) -> Path | None:
     before AM/PM also finds the file macOS wrote with a narrow no-break space there, and the other way round."""
     path = Path(raw).expanduser()
     path = path if path.is_absolute() else cwd / path
-    if path.is_file():
+    # An unavailable UNC share can raise OSError from Path.is_file() on older Python versions.
+    if os.path.isfile(path):
         return path
     for a, b in ((" ", "\u202f"), ("\u202f", " ")):
         other = Path(re.sub(a + r"(?=[AP]M\.\w+$)", b, str(path)))
-        if other != path and other.is_file():
+        if other != path and os.path.isfile(other):
             return other
     return None
 
@@ -51,7 +52,8 @@ def _image_file(raw: str, cwd: Path, *, shell_escaped: bool) -> Path | None:
     path = existing(raw, cwd)
     if path is not None:
         return path
-    if PureWindowsPath(raw).is_absolute():
+    windows_path = PureWindowsPath(raw).is_absolute()
+    if windows_path:
         # Terminal can paste Windows paths into WSL unchanged; wslpath knows the actual drive and UNC mounts.
         if sys.platform == "linux":
             try:
@@ -65,9 +67,10 @@ def _image_file(raw: str, cwd: Path, *, shell_escaped: bool) -> Path | None:
                     if found is not None:
                         return found
     if shell_escaped:
-        # A shell escapes a space with a backslash. On Windows that backslash is also the path separator, so the
-        # whole path cannot be unescaped there: only the escaped spaces are.
-        for unescaped in (re.sub(r"\\(.)", r"\1", raw), re.sub(r"\\ ", " ", raw)):
+        # Stripping Windows separators after a failed conversion could attach an unrelated local file.
+        patterns = (r"\\( )",) if windows_path or os.name == "nt" else (r"\\(.)", r"\\( )")
+        for pattern in patterns:
+            unescaped = re.sub(pattern, r"\1", raw)
             if unescaped == raw:
                 continue
             found = existing(unescaped, cwd)

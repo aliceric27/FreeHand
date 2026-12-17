@@ -9,8 +9,14 @@ import pytest
 from freehand import mcp
 
 
+def closed_stdout_server():
+    # A Windows venv launcher keeps its own copy of stdout open until the interpreter exits.
+    python = sys._base_executable if sys.platform == "win32" else sys.executable
+    return mcp.Stdio({"command": python, "args": ["-c", "import os,time; os.close(1); time.sleep(15)"]})
+
+
 def test_a_server_that_closes_stdout_without_exiting_reports_an_mcp_error():
-    transport = mcp.Stdio({"command": sys.executable, "args": ["-c", "import os,time; os.close(1); time.sleep(15)"]})
+    transport = closed_stdout_server()
     try:
         with pytest.raises(mcp.McpError, match="closed.*output"):
             transport.receive(1)
@@ -21,7 +27,7 @@ def test_a_server_that_closes_stdout_without_exiting_reports_an_mcp_error():
 
 
 def test_a_server_that_closes_stdout_fails_subsequent_receives_immediately():
-    transport = mcp.Stdio({"command": sys.executable, "args": ["-c", "import os,time; os.close(1); time.sleep(15)"]})
+    transport = closed_stdout_server()
     try:
         with pytest.raises(mcp.McpError, match="closed.*output"):
             transport.receive(5)

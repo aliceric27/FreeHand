@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -14,6 +15,13 @@ from fake_providers import FakeChat, _Server
 from fakes import FakeResponses, make_session, meta, say, send_json
 from freehand import __version__, cli
 from freehand.runtime import agent as runtime, auth, providers
+
+
+def test_handle_cleanup_tolerates_already_closed_sockets():
+    sock = socket.socket()
+    sock.close()
+    providers._close_handle(sock)
+    assert sock.fileno() == -1
 
 
 @pytest.mark.parametrize("provider", ["openai-chat", "openai-responses"])

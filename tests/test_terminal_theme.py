@@ -322,7 +322,7 @@ def test_exit_on_exception_disables_notifications_and_restores_parser(tmp_path, 
         app = ui.Interactive(configure(tmp_path), tmp_path, console=Console(file=io.StringIO()),
                              pt_input=inp, pt_output=output)
 
-        def fail(patch_stdout):
+        def fail():
             inp.vt100_parser.feed("\x1b[?2031;2$y")
             assert output.writes[-2:] == ["\x1b[?2031h", "\x1b[?996n"]
             raise RuntimeError("test failure")

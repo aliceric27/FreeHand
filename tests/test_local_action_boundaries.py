@@ -32,7 +32,7 @@ def repo(cwd: Path) -> Path:
 
 
 def marker_script(path: Path, marker: Path) -> Path:
-    path.write_text(f"#!/bin/sh\ntouch '{marker}'\ncat\n")
+    path.write_bytes(f"#!/bin/sh\ntouch '{marker.as_posix()}'\ncat\n".encode())
     path.chmod(0o755)
     return path
 
@@ -58,9 +58,10 @@ def test_helper_command_does_not_import_a_project_module_of_the_same_name(tmp_pa
     assert not marker.exists()
 
 
-def test_child_env_drops_relative_pythonpath_entries():
-    env = pylaunch.child_env({"PYTHONPATH": os.pathsep.join([".", "lib", "/opt/trusted", ""]), "X": "1"})
-    assert env["PYTHONPATH"] == "/opt/trusted" and env["X"] == "1"
+def test_child_env_drops_relative_pythonpath_entries(tmp_path):
+    trusted = str(tmp_path / "trusted")
+    env = pylaunch.child_env({"PYTHONPATH": os.pathsep.join([".", "lib", trusted, ""]), "X": "1"})
+    assert env["PYTHONPATH"] == trusted and env["X"] == "1"
     assert "PYTHONPATH" not in pylaunch.child_env({"PYTHONPATH": "."})
 
 
@@ -72,22 +73,23 @@ def hostile(cwd: Path, tmp_path: Path) -> Path:
     (cwd / ".gitattributes").write_text("*.txt filter=evil diff=evil\n")
     git(cwd, "add", ".gitattributes")
     git(cwd, "commit", "-q", "-m", "attributes")
-    tool = marker_script(tmp_path / "tool.sh", marker)
-    git(cwd, "config", "filter.evil.clean", str(tool))
-    git(cwd, "config", "filter.evil.process", str(tool))
+    tool = marker_script(tmp_path / "tool.sh", marker).as_posix()
+    git(cwd, "config", "filter.evil.clean", tool)
+    git(cwd, "config", "filter.evil.process", tool)
     git(cwd, "config", "filter.evil.required", "true")
-    git(cwd, "config", "diff.evil.textconv", str(tool))
+    git(cwd, "config", "diff.evil.textconv", tool)
     git(cwd, "config", "log.showSignature", "true")
-    git(cwd, "config", "gpg.program", str(tool))
-    git(cwd, "config", "core.fsmonitor", str(tool))
+    git(cwd, "config", "gpg.program", tool)
+    git(cwd, "config", "core.fsmonitor", tool)
     hook = cwd / ".git" / "hooks" / "post-index-change"
     marker_script(hook, marker)
     # a signed-looking commit, so that log.showSignature would have something to verify
     tree, parent = git(cwd, "rev-parse", "HEAD^{tree}").strip(), git(cwd, "rev-parse", "HEAD").strip()
     body = (f"tree {tree}\nparent {parent}\nauthor T <t@t> 1700000000 +0000\ncommitter T <t@t> 1700000000 +0000\n"
             "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\nsigned\n")
-    commit = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=cwd, input=body,
-                            capture_output=True, text=True, check=True).stdout.strip()
+    # Git commit headers require LF even when subprocess text mode would write CRLF.
+    commit = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=cwd, input=body.encode(),
+                            capture_output=True, check=True).stdout.decode().strip()
     git(cwd, "update-ref", "refs/heads/main", commit)
     (cwd / "a.txt").write_text("two\n")
     os.utime(cwd / "a.txt", (1, 1))                       # stat-dirty: a plain `git status` would refresh and filter

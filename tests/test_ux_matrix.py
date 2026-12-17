@@ -61,7 +61,9 @@ def test_windows_cli_runs_natively_without_wsl2_block(monkeypatch, capsys):
     import sys
     from freehand import cli
 
-    monkeypatch.setattr(sys, "platform", "win32")
+    # Simulate the CLI platform without switching shutil.which to Windows APIs on POSIX.
+    from types import SimpleNamespace
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(**{**vars(sys), "platform": "win32"}))
     # --version still works cleanly on win32
     with pytest.raises(SystemExit) as exc:
         cli.main(["--version"])
