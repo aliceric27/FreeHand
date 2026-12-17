@@ -91,8 +91,9 @@ def test_session_read_retries_only_brief_windows_sharing_conflicts(client, monke
     def read_history(directory):
         attempts.append(directory)
         if len(attempts) <= failures:
-            error = PermissionError("sharing violation")
-            error.winerror = 32
+            error = PermissionError(13, "sharing violation", "messages.json")
+            if sys.platform != "win32":
+                error.winerror = 32
             raise error
         return []
 

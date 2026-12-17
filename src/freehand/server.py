@@ -973,7 +973,9 @@ class Handler(BaseHTTPRequestHandler):
                     state, events = c.state(), history(c.dir)
                     break
                 except PermissionError as exc:
-                    if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 3:
+                    # Python's CRT-backed open() reports EACCES without a winerror.
+                    code = getattr(exc, "winerror", None)
+                    if attempt == 3 or not (code in (5, 32, 33) or (os.name == "nt" and code is None)):
                         raise
                     time.sleep(0.01 * (attempt + 1))
             self.json({"state": state, "history": events,
