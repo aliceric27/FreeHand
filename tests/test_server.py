@@ -81,6 +81,28 @@ def project(tmp_path):
     c.close()
 
 
+@pytest.mark.parametrize("failures, expected", [(1, 200), (5, 500)])
+def test_session_read_retries_only_brief_windows_sharing_conflicts(client, monkeypatch, failures, expected):
+    session.save_setting("api_base", "http://127.0.0.1:18765/v1")
+    session.set_trust(client.hub.cwd, True)
+    sid = client.request("/api/sessions", {})[1]["id"]
+    attempts = []
+
+    def read_history(directory):
+        attempts.append(directory)
+        if len(attempts) <= failures:
+            error = PermissionError("sharing violation")
+            error.winerror = 32
+            raise error
+        return []
+
+    monkeypatch.setattr(server, "history", read_history)
+    status, body = client.request(f"/api/sessions/{sid}")
+    assert status == expected and len(attempts) == min(4, failures + 1)
+    if status == 200:
+        assert body["state"]["id"] == sid and body["history"] == []
+
+
 def test_a_session_started_in_the_web_interface_is_told_how_to_show_images(tmp_path, client):
     srv = FakeResponses([])
     try:

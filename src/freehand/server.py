@@ -966,7 +966,17 @@ class Handler(BaseHTTPRequestHandler):
                                  for t in tools]})
         elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
             c = hub.controller(parts[2])
-            self.json({"state": c.state(), "history": history(c.dir),
+            # Windows can refuse a read briefly while a turn replaces the session files.
+            # Retry only the read, never ticket issuance or a partially written response.
+            for attempt in range(4):
+                try:
+                    state, events = c.state(), history(c.dir)
+                    break
+                except PermissionError as exc:
+                    if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 3:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
+            self.json({"state": state, "history": events,
                        "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
                        "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):
